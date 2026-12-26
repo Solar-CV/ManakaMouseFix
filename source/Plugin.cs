@@ -13,7 +13,7 @@ using UnityEngine.UI;
 
 namespace ManakaMouseFix;
 
-[BepInPlugin("com.lolo.manaka.mousefix", "Manaka Mouse Diagnostic", "0.14.0")]
+[BepInPlugin("com.lolo.manaka.mousefix", "Manaka Mouse Diagnostic", "0.14.1")]
 public class Plugin : BasePlugin
 {
     internal static ManualLogSource Logger = null!;
@@ -36,6 +36,12 @@ public class Plugin : BasePlugin
     /// own 16:9 resolution (2560x1440), which letterboxes the picture (80px bars at the
     /// top and bottom) and shifts the mouse on a 16:10 2560x1600 panel. On by default.</summary>
     internal static ConfigEntry<bool> CfgGuard = null!;
+
+    /// <summary>Verbose diagnostics: the 2-second tick line, the 30-second full dump,
+    /// the post-resolution-change burst sampling, the early-frame dumps and the
+    /// per-change cursor state line. Off by default so an idle game does not flood
+    /// the log. Everything the plugin actually changes is still logged as a warning.</summary>
+    internal static ConfigEntry<bool> CfgVerbose = null!;
 
     public override void Load()
     {
@@ -70,8 +76,16 @@ public class Plugin : BasePlugin
             "leaves 80px black bars top and bottom and shifts the mouse pointer. " +
             "Set to false to turn the guard off (F11 still works manually).");
 
+        CfgVerbose = Config.Bind(
+            "Diagnostics", "VerboseLog", false,
+            "If true, the plugin writes the 2 s tick line, the 30 s full dump, the burst " +
+            "sampling after a resolution change, the early-frame dumps and the 'CURSOR STATE " +
+            "CHANGE' line to the log. Turn this on only when diagnosing; it produces a few " +
+            "hundred lines per minute. Resolution/guard corrections are logged as warnings " +
+            "either way.");
+
         Log.LogInfo("========================================================");
-        Log.LogInfo("Manaka Mouse Diagnostic 0.14.0");
+        Log.LogInfo("Manaka Mouse Diagnostic 0.14.1");
         Log.LogInfo("  AUTO = fullscreen guard: any non-native fullscreen resolution is forced");
         Log.LogInfo("         back to native within ~0.5 s (kills the 16:9 black bars)");
         Log.LogInfo("  F11 = FORCE native resolution now  (manual version of AUTO)");
@@ -97,6 +111,8 @@ public class Plugin : BasePlugin
 /// </summary>
 public class MouseDiagnostic : MonoBehaviour
 {
+    private static bool Verbose => Plugin.CfgVerbose.Value;
+
     private float _nextTick;
     private float _nextDump;
     private readonly int[] _earlyFrames = { 1, 5, 15, 30, 60, 120, 300 };
@@ -194,7 +210,8 @@ public class MouseDiagnostic : MonoBehaviour
         {
             while (_earlyIndex < _earlyFrames.Length && Time.frameCount >= _earlyFrames[_earlyIndex])
             {
-                Dump("early-frame-" + _earlyFrames[_earlyIndex]);
+                if (Verbose)
+                    Dump("early-frame-" + _earlyFrames[_earlyIndex]);
                 _earlyIndex++;
             }
         }
@@ -208,12 +225,15 @@ public class MouseDiagnostic : MonoBehaviour
             catch (Exception e) { Plugin.Logger.LogError("MM| tick error: " + e); }
         }
 
-        // --- full dump every 30 s ---
+        // --- full dump every 30 s (verbose only) ---
         if (Time.unscaledTime >= _nextDump)
         {
             _nextDump = Time.unscaledTime + 30f;
-            try { Dump("periodic"); }
-            catch (Exception e) { Plugin.Logger.LogError("MM| dump error: " + e); }
+            if (Verbose)
+            {
+                try { Dump("periodic"); }
+                catch (Exception e) { Plugin.Logger.LogError("MM| dump error: " + e); }
+            }
         }
     }
 
@@ -245,6 +265,8 @@ public class MouseDiagnostic : MonoBehaviour
         {
             _burstNext = Time.realtimeSinceStartup + 0.08f;
             _burstCount++;
+            if (!Verbose)
+                return;
             Plugin.Logger.LogInfo("MM| " + Report.BurstLine(_burstCount));
             if (_burstCount % 6 == 0)
                 Dump("burst-" + _burstCount);
@@ -335,7 +357,8 @@ public class MouseDiagnostic : MonoBehaviour
 
     private void Tick()
     {
-        Plugin.Logger.LogInfo("MM| " + Report.TickLine());
+        if (Verbose)
+            Plugin.Logger.LogInfo("MM| " + Report.TickLine());
 
         string sig = Report.Signature();
         if (sig != _lastSignature)
@@ -350,7 +373,8 @@ public class MouseDiagnostic : MonoBehaviour
             // using the previous window's geometry and drifts away from the truth.
             Report.InvalidateWindow();
 
-            Dump("changed");
+            if (Verbose)
+                Dump("changed");
         }
 
         if (Report.HasSizeMismatch(out string mismatch))
@@ -405,12 +429,16 @@ public class MouseDiagnostic : MonoBehaviour
 
             if (ls != _lastLock || vis != _lastVisible)
             {
-                Plugin.Logger.LogWarning("MM| CURSOR STATE CHANGE frame=" + Time.frameCount
-                    + " t=" + Time.realtimeSinceStartup.ToString("F3")
-                    + "  lockState: " + _lastLock + " -> " + ls
-                    + "   visible: " + _lastVisible + " -> " + vis
-                    + "   Screen=" + Screen.width + "x" + Screen.height
-                    + "  client=" + Report.GameClientSizeString());
+                // The game locks/unlocks the cursor all the time during normal play.
+                // Only emit this line when verbose diagnostics are enabled, otherwise
+                // it floods the log while debugging unrelated things.
+                if (Verbose)
+                    Plugin.Logger.LogWarning("MM| CURSOR STATE CHANGE frame=" + Time.frameCount
+                        + " t=" + Time.realtimeSinceStartup.ToString("F3")
+                        + "  lockState: " + _lastLock + " -> " + ls
+                        + "   visible: " + _lastVisible + " -> " + vis
+                        + "   Screen=" + Screen.width + "x" + Screen.height
+                        + "  client=" + Report.GameClientSizeString());
                 _lastLock = ls;
                 _lastVisible = vis;
             }
